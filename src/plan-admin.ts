@@ -9,6 +9,7 @@ import {
   redeemPlanLink, revokePlanLink, savePlan, type PlanFiles
 } from "./plan-api";
 import { client } from "./backend";
+import { bindPlanPricing } from "./plan-pricing";
 
 const formatter = new Intl.NumberFormat("en-KE", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 const dateFormat = new Intl.DateTimeFormat("en-KE", { dateStyle: "medium", timeStyle: "short", timeZone: "Africa/Nairobi" });
@@ -132,7 +133,7 @@ export function mountPlanAdmin(root: HTMLElement): void {
     const description = current?.description ?? original?.description ?? "";
     const offer = current?.offer ?? original?.offer ?? false;
     const price = current?.current_price ?? original?.currentPrice ?? "";
-    const oldPrice = current?.old_price ?? original?.oldPrice ?? "";
+    const oldPrice = (current ? current.old_price : original?.oldPrice) ?? "";
     const locked = Boolean(current?.published_revision || current?.original_id || original);
 
     editor.innerHTML = `
@@ -143,6 +144,22 @@ export function mountPlanAdmin(root: HTMLElement): void {
         <div class="editor-grid">
           <label>Title<input name="title" maxlength="150" required autofocus value="${escape(title)}" /></label>
           <label>Plan ID<input name="plan_id" maxlength="80" pattern="[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*" required value="${escape(id)}" ${locked ? "readonly" : ""} /><small>Letters, numbers and hyphens.</small></label>
+        </div>
+        <div class="editor-grid">
+          <label>Price currency<select name="price_currency">
+            <option value="USD">US dollars (USD)</option>
+            <option value="KES">Kenyan shillings (KES)</option>
+          </select></label>
+          <div class="plan-rate" data-plan-rate hidden>
+            <p class="feedback" role="status" data-rate-status></p>
+            <button class="link-button" type="button" data-retry-rate hidden>Retry exchange rate</button>
+          </div>
+        </div>
+        <div class="editor-grid" data-kes-prices hidden>
+          <label>Price (KES)<input name="current_kes" type="number" min="0.01" step="0.01" required disabled /></label>
+          <label>Previous price (KES)<input name="old_kes" type="number" min="0.01" step="0.01" disabled /></label>
+        </div>
+        <div class="editor-grid">
           <label>Price (USD)<input name="current_price" type="number" min="1" max="1000000" step="1" required value="${escape(String(price))}" /></label>
           <label>Previous price (USD)<input name="old_price" type="number" min="1" max="1000000" step="1" value="${escape(String(oldPrice))}" /></label>
         </div>
@@ -168,17 +185,12 @@ export function mountPlanAdmin(root: HTMLElement): void {
 
     const form = editor.querySelector<HTMLFormElement>("[data-plan-form]")!;
     const gallery = bindImagePicker(form, maxRenders);
+    bindPlanPricing(form);
     const input = (name: string) => form.elements.namedItem(name) as HTMLInputElement;
     const file = (name: string) => input(name).files?.[0] ?? null;
     function fileState(): void {
       note(editor, "[data-demo-state]", saved?.demo_path || saved?.original_demo || original?.demoPdf ? "A sample PDF is saved." : "");
       note(editor, "[data-drawing-state]", saved?.drawing_path ? "A private drawing PDF is saved." : "No drawing PDF is saved.");
-    }
-
-    function updateOffer(): void {
-      const promotional = input("offer").checked;
-      input("current_price").disabled = promotional;
-      input("old_price").disabled = promotional;
     }
 
     function refreshPreviews(): void {
@@ -193,11 +205,9 @@ export function mountPlanAdmin(root: HTMLElement): void {
       input("plan_id").value = input("title").value.toLowerCase()
         .replace(/[^a-z0-9]+/g, "-").replace(/(^-|-$)/g, "").slice(0, 80).replace(/-$/, "");
     });
-    input("offer").addEventListener("change", updateOffer);
     editor.querySelector("[data-close-plan]")!.addEventListener("click", () => editor.close());
     editor.oncancel = (event) => { if (pending) event.preventDefault(); };
     editor.onclose = gallery.dispose;
-    updateOffer();
     fileState();
 
     form.addEventListener("submit", async (event) => {
@@ -216,7 +226,7 @@ export function mountPlanAdmin(root: HTMLElement): void {
       const files: PlanFiles = { renders: gallery.files, replaceRenders: gallery.replace, demo: file("demo"), drawing: file("drawing") };
       let error = "";
       if (!planIdPattern.test(fields.plan_id)) error = "Enter an ID with letters, numbers and hyphens.";
-      else if (fields.old_price !== null && fields.old_price <= fields.current_price) error = "The previous price must exceed the current price.";
+      else if (fields.old_price !== null && fields.old_price <= fields.current_price) error = "The previous price must exceed the current price in whole US dollars.";
       else if (gallery.error || (publish && !gallery.count)) {
         error = gallery.error || "Choose at least one render before publishing.";
       } else if ([["sample", files.demo, previewBytes], ["drawing", files.drawing, drawingBytes]].some(([, item, limit]) =>
@@ -231,7 +241,8 @@ export function mountPlanAdmin(root: HTMLElement): void {
       }
 
       pending = true;
-      const controls = Array.from(editor.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLTextAreaElement>("input, button, textarea"));
+      const controls = Array.from(editor.querySelectorAll<HTMLInputElement | HTMLButtonElement | HTMLSelectElement | HTMLTextAreaElement>("input, button, select, textarea"))
+        .filter((control) => !control.disabled);
       controls.forEach((control) => { control.disabled = true; });
       note(editor, "[data-plan-editor-feedback]", publish ? "Saving and publishing plan…" : "Saving draft…");
       try {
@@ -248,7 +259,6 @@ export function mountPlanAdmin(root: HTMLElement): void {
       } finally {
         pending = false;
         controls.forEach((control) => { control.disabled = false; });
-        updateOffer();
       }
     });
 
